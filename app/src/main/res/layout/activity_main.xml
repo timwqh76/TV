@@ -36,7 +36,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_alignParentTop="true"
-                android:layout_toLeftOf="@+id/btnSwitch"
+                android:layout_toLeftOf="@+id/btnRatio"
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:padding="12dp"
@@ -45,6 +45,17 @@
                 android:textColor="#FFFFFF"
                 android:textSize="16sp"
                 android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnRatio"
+                style="?android:attr/borderlessButtonStyle"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:layout_alignParentTop="true"
+                android:layout_toLeftOf="@+id/btnSwitch"
+                android:minWidth="0dp"
+                android:text="画面·适应"
+                android:textColor="#FFFFFF" />
 
             <Button
                 android:id="@+id/btnSwitch"
