@@ -23,6 +23,15 @@ object Lists {
         return if (m != null) "CCTV-" + m.groupValues[1] else r.group + "|" + n
     }
 
+    /** 忽略大小写、空格和连字符，方便按名称查找（CCTV5 能找到 CCTV-5） */
+    fun squash(s: String): String = s.uppercase().replace(Regex("""[\s\-_]+"""), "")
+
+    fun search(pool: List<Channel>, query: String): List<Channel> {
+        val q = squash(query)
+        if (q.isEmpty()) return emptyList()
+        return pool.filter { squash(it.name).contains(q) || squash(it.key).contains(q) }
+    }
+
     fun merge(list: List<Raw>): List<Channel> {
         val map = LinkedHashMap<String, Channel>()
         for (r in list) {

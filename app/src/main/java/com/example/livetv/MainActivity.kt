@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.Editable
+import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.MotionEvent
@@ -51,6 +52,11 @@ class MainActivity : Activity() {
         const val PRESET_IPTV_API_1 = "https://gcore.jsdelivr.net/gh/Guovin/iptv-api@gd/output/result.m3u"
         const val PRESET_IPTV_API_2 = "https://raw.githubusercontent.com/Guovin/iptv-api/gd/output/result.m3u"
         const val PRESET_ZBDS = "https://live.zbds.top/tv/iptv4.m3u"
+
+        const val CUSTOM_GROUP = "自定义"
+
+        // 第一次使用时列表里只有这两个频道，之后由你自己添加 / 删除
+        val DEFAULT_KEEP: List<String> = listOf("CCTV-5", "CCTV-5+")
         const val ATTEMPT_TIMEOUT_MS = 15000L
 
         // 内置：CGTN 官方在 cgtn.com 域名下公开发布的直播流
@@ -98,6 +104,7 @@ class MainActivity : Activity() {
     private var shown: List<Channel> = emptyList()
     private val status = ConcurrentHashMap<String, Int>()
     private val fav = LinkedHashSet<String>()
+    private val keep = LinkedHashSet<String>() // 我的频道列表（频道 key，按添加顺序）
     private var recent: MutableList<String> = ArrayList()
 
     private val ratioNames = listOf("适应", "填充", "拉伸")
@@ -171,14 +178,19 @@ class MainActivity : Activity() {
         status.putAll(store.loadStatus())
         fav.addAll(store.loadStrings("fav"))
         recent = store.loadStrings("recent")
+        keep.addAll(store.loadStrings("keep"))
+        if (store.loadInt("keep_init", 0) == 0) {
+            if (keep.isEmpty()) keep.addAll(DEFAULT_KEEP)
+            store.saveInt("keep_init", 1)
+            store.saveStrings("keep", keep)
+        }
         rebuild()
         applyLayout()
 
         val last = recent.firstOrNull()
-        if (last != null) {
-            val ch = byKey[last]
-            if (ch != null) play(ch)
-        }
+        val first = (if (last != null) byKey[last] else null) ?: chans.firstOrNull()
+        if (first != null) play(first)
+        autoRefresh()
     }
 
     /* ---------------- 播放器 ---------------- */
@@ -312,10 +324,12 @@ class MainActivity : Activity() {
     /* ---------------- 列表 ---------------- */
 
     private fun rebuild() {
-        chans = Lists.merge(BUILTIN + imported)
+        val poolMap = Lists.merge(BUILTIN + imported).associateBy { it.key }
+        chans = keep.mapNotNull { poolMap[it] }
         byKey = chans.associateBy { it.key }
         render()
-        infoView.text = "共 ${chans.size} 个频道 · ${chans.sumOf { it.sources.size }} 个源"
+        infoView.text = "共 ${chans.size} 个频道 · ${chans.sumOf { it.sources.size }} 个源　（长按频道可删除）"
+        if (chans.isEmpty() && cur == null) showMsg("列表是空的：点“添加”加入频道")
     }
 
     /** 1 = 有可用源，0 = 所有源都失效，-1 = 还没测过 */
@@ -346,8 +360,8 @@ class MainActivity : Activity() {
         }
         adapter.notifyDataSetChanged()
         tabs[0].text = "全部 ${chans.size}"
-        tabs[1].text = "收藏 ${fav.size}"
-        tabs[2].text = "最近 ${recent.size}"
+        tabs[1].text = "收藏 ${chans.count { fav.contains(it.key) }}"
+        tabs[2].text = "最近 ${recent.count { byKey.containsKey(it) }}"
         for (i in tabs.indices) tabs[i].setTextColor(if (i == tab) accent else dimColor)
     }
 
@@ -455,17 +469,19 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun addRaws(list: List<Raw>) {
+    private fun addRaws(list: List<Raw>, quiet: Boolean = false) {
         if (list.isEmpty()) {
-            infoView.text = "没有解析到可用频道"
+            if (!quiet) infoView.text = "没有解析到可用频道"
             return
         }
         val have = imported.map { it.url }.toHashSet()
         val fresh = list.filter { !have.contains(it.url) }
-        imported = imported + fresh
-        store.saveImported(imported)
+        if (fresh.isNotEmpty()) {
+            imported = imported + fresh
+            store.saveImported(imported)
+        }
         rebuild()
-        infoView.text = "解析 ${list.size} 个，新增 ${fresh.size} 个。建议点“测活”挑出能播的。"
+        if (!quiet) infoView.text = "解析 ${list.size} 个，新增 ${fresh.size} 个源。列表只显示你保留的频道，其他可用“添加”按名称加入。"
     }
 
     /* ---------------- 测活 ---------------- */
@@ -475,11 +491,36 @@ class MainActivity : Activity() {
             probing = false
             return
         }
-        val todo = ArrayList(shown)
-        if (todo.isEmpty()) return
+        probeKept()
+    }
+
+    private fun finishProbe(todo: List<Channel>) {
+        probing = false
+        btnProbe.text = "测活"
+        store.saveStatus(status)
+        render()
+        val detail = if (todo.size <= 4) {
+            todo.joinToString("，") { c ->
+                c.name + " 可用源 " + c.sources.count { status[it] == 1 } + "/" + c.sources.size
+            }
+        } else {
+            "可用频道 " + todo.count { chStatus(it) == 1 } + " / " + todo.size
+        }
+        infoView.text = "已测活：$detail"
+    }
+
+    /** 给我的频道的所有源逐个测活（源不多，全部测一遍，换源的顺序才准） */
+    private fun probeKept(note: String = "") {
+        if (probing) return
+        val urls = chans.flatMap { it.sources }.distinct()
+        if (urls.isEmpty()) {
+            infoView.text = note + "没有可测的源，请点“添加”或“导入”。"
+            return
+        }
         probing = true
         btnProbe.text = "停止"
-        val total = todo.size
+        val total = urls.size
+        infoView.text = note + "测活 0/" + total
         val next = AtomicInteger(0)
         val done = AtomicInteger(0)
         val live = AtomicInteger(8)
@@ -488,32 +529,160 @@ class MainActivity : Activity() {
                 while (probing) {
                     val i = next.getAndIncrement()
                     if (i >= total) break
-                    for (u in todo[i].sources) {
-                        val ok = Net.probe(u)
-                        status[u] = if (ok) 1 else 0
-                        if (ok) break
-                    }
+                    status[urls[i]] = if (Net.probe(urls[i])) 1 else 0
                     val n = done.incrementAndGet()
-                    if (n % 8 == 0 || n == total) {
-                        ui.post {
-                            infoView.text = "测活 $n/$total"
-                            adapter.notifyDataSetChanged()
-                        }
+                    ui.post {
+                        infoView.text = note + "测活 " + n + "/" + total
+                        adapter.notifyDataSetChanged()
                     }
                 }
-                if (live.decrementAndGet() == 0) ui.post { finishProbe(todo) }
+                if (live.decrementAndGet() == 0) ui.post { finishProbe(chans) }
             }
         }
     }
 
-    private fun finishProbe(todo: List<Channel>) {
-        probing = false
-        btnProbe.text = "测活"
-        store.saveStatus(status)
-        val ok = todo.count { chStatus(it) == 1 }
-        hideBad.isChecked = true
-        render()
-        infoView.text = "测活完成：可用 $ok / ${todo.size}（已隐藏失效频道）"
+    /** 打开 App 时：后台刷新订阅（更新备用源），再给我的频道的源测活 */
+    private fun autoRefresh() {
+        infoView.text = "正在刷新订阅…"
+        ioPool.execute {
+            var parsed: List<Raw>? = null
+            for (u in listOf(PRESET_IPTV_API_1, PRESET_IPTV_API_2)) {
+                try {
+                    parsed = Lists.parse(Net.text(u))
+                    break
+                } catch (e: Exception) {
+                    // 换下一个地址
+                }
+            }
+            val p = parsed
+            ui.post {
+                if (p != null) addRaws(p, true)
+                if (cur == null) chans.firstOrNull()?.let { play(it) }
+                probeKept(if (p == null) "订阅刷新失败，使用本地列表。" else "")
+            }
+        }
+    }
+
+    /* ---------------- 管理频道：添加 / 删除（自动保存） ---------------- */
+
+    private fun toast(t: String) {
+        Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun styledEdit(hint: String): EditText {
+        val e = EditText(this)
+        e.hint = hint
+        e.setTextColor(Color.WHITE)
+        e.setHintTextColor(dimColor)
+        return e
+    }
+
+    private fun showAddChannel() {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(dp(20), dp(8), dp(20), 0)
+        val etName = styledEdit("频道名称，如 CCTV-6")
+        etName.setSingleLine()
+        val etUrl = styledEdit("播放地址（.m3u8）。留空：从已导入的订阅里按名称查找")
+        etUrl.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        box.addView(etName)
+        box.addView(etUrl)
+        AlertDialog.Builder(this)
+            .setTitle("添加频道")
+            .setView(box)
+            .setPositiveButton("添加") { _, _ ->
+                addChannel(etName.text.toString().trim(), etUrl.text.toString().trim())
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun addChannel(name: String, url: String) {
+        if (name.isEmpty()) {
+            toast("请先输入频道名称")
+            return
+        }
+        if (url.isNotEmpty()) {
+            if (!(url.startsWith("http://", true) || url.startsWith("https://", true))) {
+                toast("播放地址需以 http:// 或 https:// 开头")
+                return
+            }
+            val raw = Raw(name, CUSTOM_GROUP, "", url)
+            val key = Lists.key(raw)
+            if (imported.none { it.url == url && it.group == CUSTOM_GROUP && Lists.key(it) == key }) {
+                imported = imported + raw
+                store.saveImported(imported)
+            }
+            addKeys(listOf(key), true)
+            return
+        }
+        val pool = Lists.merge(BUILTIN + imported)
+        val matches = Lists.search(pool, name)
+        val fresh = matches.filter { !keep.contains(it.key) }
+        if (fresh.isEmpty()) {
+            toast(if (matches.isEmpty()) "订阅里没有找到“$name”。可以再填一个播放地址。" else "“$name”已经在列表里了")
+            return
+        }
+        if (fresh.size == 1) {
+            addKeys(listOf(fresh[0].key), true)
+            return
+        }
+        val list = fresh.take(60)
+        val names = Array<CharSequence>(list.size) { i ->
+            list[i].name + "  · " + list[i].group + "  · " + list[i].sources.size + " 个源"
+        }
+        val checked = BooleanArray(list.size)
+        AlertDialog.Builder(this)
+            .setTitle("找到 ${fresh.size} 个，选择要添加的")
+            .setMultiChoiceItems(names, checked) { _, which, isChecked -> checked[which] = isChecked }
+            .setPositiveButton("添加所选") { _, _ ->
+                val keys = list.filterIndexed { i, _ -> checked[i] }.map { it.key }
+                if (keys.isEmpty()) toast("没有选择任何频道") else addKeys(keys, false)
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun addKeys(keys: List<String>, playIt: Boolean) {
+        var added = 0
+        for (k in keys) if (keep.add(k)) added++
+        store.saveStrings("keep", keep)
+        rebuild()
+        if (playIt && keys.isNotEmpty()) {
+            val ch = byKey[keys[0]]
+            if (ch != null) play(ch)
+        }
+        toast(if (added == 0) "已把这个地址加为备用源" else "已添加 $added 个频道")
+        probeKept()
+    }
+
+    private fun confirmDelete(c: Channel) {
+        AlertDialog.Builder(this)
+            .setTitle("删除频道")
+            .setMessage("从列表中删除“${c.name}”？\n订阅里的源不受影响，之后可以用“添加”按名称再加回来。")
+            .setPositiveButton("删除") { _, _ -> deleteChannel(c) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun deleteChannel(c: Channel) {
+        keep.remove(c.key)
+        store.saveStrings("keep", keep)
+        fav.remove(c.key)
+        store.saveStrings("fav", fav)
+        recent.remove(c.key)
+        store.saveStrings("recent", recent)
+        val before = imported.size
+        imported = imported.filter { !(it.group == CUSTOM_GROUP && Lists.key(it) == c.key) }
+        if (imported.size != before) store.saveImported(imported)
+        if (cur?.key == c.key) {
+            token++
+            player.stop()
+            cur = null
+            nowView.text = ""
+        }
+        rebuild()
+        toast("已删除“${c.name}”")
     }
 
     /* ---------------- 界面与全屏 ---------------- */
@@ -541,6 +710,12 @@ class MainActivity : Activity() {
         })
         hideBad.setOnCheckedChangeListener { _, _ -> render() }
         findViewById<Button>(R.id.btnImport).setOnClickListener { showImport() }
+        findViewById<Button>(R.id.btnAdd).setOnClickListener { showAddChannel() }
+        listView.setOnItemLongClickListener { _, _, pos, _ ->
+            val c = shown.getOrNull(pos)
+            if (c != null) confirmDelete(c)
+            true
+        }
         btnProbe.setOnClickListener { probeAll() }
         findViewById<Button>(R.id.btnPrev).setOnClickListener { step(-1) }
         findViewById<Button>(R.id.btnNext).setOnClickListener { step(1) }
