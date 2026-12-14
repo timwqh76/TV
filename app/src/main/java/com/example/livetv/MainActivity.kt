@@ -2,16 +2,21 @@ package com.example.livetv
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -103,6 +108,16 @@ class MainActivity : Activity() {
     )
     private var ratio = 0
 
+    // 手势：左半屏上下滑调亮度，右半屏上下滑调音量
+    private lateinit var hudView: TextView
+    private lateinit var audio: AudioManager
+    private var gMode = 0 // 0 无，1 亮度，2 音量
+    private var gDownX = 0f
+    private var gDownY = 0f
+    private var gStartBright = 0.5f
+    private var gStartVol = 0
+    private val gHideHud = Runnable { hudView.visibility = View.GONE }
+
     private var tab = 0
     private var group = "全部"
     private var cur: Channel? = null
@@ -139,6 +154,9 @@ class MainActivity : Activity() {
         hideBad = findViewById(R.id.hideBad)
         btnProbe = findViewById(R.id.btnProbe)
         btnRatio = findViewById(R.id.btnRatio)
+        hudView = findViewById(R.id.hud)
+        audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        volumeControlStream = AudioManager.STREAM_MUSIC
         tabs = listOf<Button>(
             findViewById(R.id.tabAll),
             findViewById(R.id.tabFav),
@@ -147,6 +165,7 @@ class MainActivity : Activity() {
 
         setupPlayer()
         setupUi()
+        setupGestures()
 
         imported = store.loadImported()
         status.putAll(store.loadStatus())
@@ -552,6 +571,83 @@ class MainActivity : Activity() {
         }
         playerBox.layoutParams = lp
         applyImmersive(land)
+    }
+
+    private fun currentBrightness(): Float {
+        val b = window.attributes.screenBrightness
+        if (b >= 0f) return b
+        return try {
+            Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f
+        } catch (e: Exception) {
+            0.5f
+        }
+    }
+
+    private fun setupGestures() {
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        playerView.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    gDownX = e.x
+                    gDownY = e.y
+                    gMode = 0
+                    false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dy = gDownY - e.y
+                    val dx = e.x - gDownX
+                    if (gMode == 0 && Math.abs(dy) > slop * 2 && Math.abs(dy) > Math.abs(dx) * 1.5f) {
+                        gMode = if (gDownX < v.width / 2f) 1 else 2
+                        gStartBright = currentBrightness()
+                        gStartVol = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                        gDownY = e.y
+                        playerView.hideController()
+                    }
+                    if (gMode != 0) {
+                        applyGesture(gDownY - e.y, v.height)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val was = gMode != 0
+                    gMode = 0
+                    if (was) {
+                        ui.removeCallbacks(gHideHud)
+                        ui.postDelayed(gHideHud, 700)
+                    }
+                    was
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun applyGesture(dy: Float, h: Int) {
+        val frac = dy / (h * 0.75f) // 滑过画面约 3/4 的高度，变化 100%
+        if (gMode == 1) {
+            val b = (gStartBright + frac).coerceIn(0.02f, 1f)
+            val a = window.attributes
+            a.screenBrightness = b
+            window.attributes = a
+            showHud("亮度 " + Math.round(b * 100) + "%")
+        } else {
+            val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            val v = Math.round(gStartVol + frac * max).coerceIn(0, max)
+            try {
+                audio.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0)
+            } catch (e: SecurityException) {
+                // 部分手机在勿扰模式下不允许调节，忽略
+            }
+            showHud("音量 " + Math.round(v * 100f / max) + "%")
+        }
+    }
+
+    private fun showHud(t: String) {
+        ui.removeCallbacks(gHideHud)
+        hudView.text = t
+        hudView.visibility = View.VISIBLE
     }
 
     private fun applyRatio() {
