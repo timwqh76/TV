@@ -59,6 +59,12 @@ class Store(ctx: Context) {
         return out
     }
 
+    fun loadInt(key: String, def: Int): Int = sp.getInt(key, def)
+
+    fun saveInt(key: String, v: Int) {
+        sp.edit().putInt(key, v).apply()
+    }
+
     fun saveStatus(m: Map<String, Int>) {
         val o = JSONObject()
         for ((k, v) in m) o.put(k, v)

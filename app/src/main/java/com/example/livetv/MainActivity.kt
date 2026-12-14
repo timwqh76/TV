@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -14,6 +15,8 @@ import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.BaseAdapter
 import android.widget.Button
@@ -31,6 +34,7 @@ import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -75,6 +79,7 @@ class MainActivity : Activity() {
     private lateinit var listView: ListView
     private lateinit var hideBad: CheckBox
     private lateinit var btnProbe: Button
+    private lateinit var btnRatio: Button
     private lateinit var tabs: List<Button>
     private lateinit var adapter: ChannelAdapter
 
@@ -89,6 +94,14 @@ class MainActivity : Activity() {
     private val status = ConcurrentHashMap<String, Int>()
     private val fav = LinkedHashSet<String>()
     private var recent: MutableList<String> = ArrayList()
+
+    private val ratioNames = listOf("适应", "填充", "拉伸")
+    private val ratioModes = intArrayOf(
+        AspectRatioFrameLayout.RESIZE_MODE_FIT,
+        AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
+        AspectRatioFrameLayout.RESIZE_MODE_FILL
+    )
+    private var ratio = 0
 
     private var tab = 0
     private var group = "全部"
@@ -105,6 +118,12 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= 28) {
+            // 允许画面延伸到刘海 / 挖孔区域（横屏时左右两侧）
+            val attrs = window.attributes
+            attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            window.attributes = attrs
+        }
         store = Store(this)
 
         playerView = findViewById(R.id.player)
@@ -119,6 +138,7 @@ class MainActivity : Activity() {
         listView = findViewById(R.id.list)
         hideBad = findViewById(R.id.hideBad)
         btnProbe = findViewById(R.id.btnProbe)
+        btnRatio = findViewById(R.id.btnRatio)
         tabs = listOf<Button>(
             findViewById(R.id.tabAll),
             findViewById(R.id.tabFav),
@@ -506,6 +526,13 @@ class MainActivity : Activity() {
         findViewById<Button>(R.id.btnPrev).setOnClickListener { step(-1) }
         findViewById<Button>(R.id.btnNext).setOnClickListener { step(1) }
         findViewById<Button>(R.id.btnSwitch).setOnClickListener { switchSource() }
+        ratio = store.loadInt("ratio", 0).coerceIn(0, 2)
+        applyRatio()
+        btnRatio.setOnClickListener {
+            ratio = (ratio + 1) % 3
+            store.saveInt("ratio", ratio)
+            applyRatio()
+        }
         findViewById<Button>(R.id.btnFull).setOnClickListener { toggleFullscreen() }
     }
 
@@ -527,15 +554,33 @@ class MainActivity : Activity() {
         applyImmersive(land)
     }
 
+    private fun applyRatio() {
+        playerView.resizeMode = ratioModes[ratio]
+        btnRatio.text = "画面·" + ratioNames[ratio]
+    }
+
     @Suppress("DEPRECATION")
     private fun applyImmersive(on: Boolean) {
-        window.decorView.systemUiVisibility = if (on) {
-            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-                View.SYSTEM_UI_FLAG_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+        if (Build.VERSION.SDK_INT >= 30) {
+            val c = window.insetsController
+            if (c != null) {
+                val bars = WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars()
+                if (on) {
+                    c.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    c.hide(bars)
+                } else {
+                    c.show(bars)
+                }
+            }
         } else {
-            View.SYSTEM_UI_FLAG_VISIBLE
+            window.decorView.systemUiVisibility = if (on) {
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            } else {
+                View.SYSTEM_UI_FLAG_VISIBLE
+            }
         }
     }
 
