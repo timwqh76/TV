@@ -38,7 +38,7 @@
                 android:layout_alignParentTop="true"
                 android:layout_toLeftOf="@+id/btnRatio"
                 android:ellipsize="end"
-                android:maxLines="1"
+                android:maxLines="2"
                 android:padding="12dp"
                 android:shadowColor="#000000"
                 android:shadowRadius="4"
