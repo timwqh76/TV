@@ -107,6 +107,18 @@ class MainActivity : Activity() {
     private val keep = LinkedHashSet<String>() // 我的频道列表（频道 key，按添加顺序）
     private var recent: MutableList<String> = ArrayList()
 
+    // 节目单：按“频道id_日期”缓存；失败的 10 分钟内不再重试
+    private val epgCache = HashMap<String, List<Prog>>()
+    private val epgFailAt = HashMap<String, Long>()
+    private val epgTick = object : Runnable {
+        override fun run() {
+            updateNow()
+            val c = cur
+            if (c != null) loadEpg(c, 0, null)
+            ui.postDelayed(this, 60000)
+        }
+    }
+
     private val ratioNames = listOf("适应", "填充", "拉伸")
     private val ratioModes = intArrayOf(
         AspectRatioFrameLayout.RESIZE_MODE_FIT,
@@ -191,6 +203,7 @@ class MainActivity : Activity() {
         val first = (if (last != null) byKey[last] else null) ?: chans.firstOrNull()
         if (first != null) play(first)
         autoRefresh()
+        ui.postDelayed(epgTick, 60000)
     }
 
     /* ---------------- 播放器 ---------------- */
@@ -247,6 +260,7 @@ class MainActivity : Activity() {
         val order = ch.sources.sortedBy { rank(it) }
         attempt(ch, order, 0, my)
         adapter.notifyDataSetChanged()
+        loadEpg(ch, 0, null)
     }
 
     private fun attempt(ch: Channel, order: List<String>, i: Int, my: Int) {
@@ -318,7 +332,73 @@ class MainActivity : Activity() {
     private fun updateNow() {
         val c = cur ?: return
         val n = curOrder.size
-        nowView.text = if (n > 1) c.name + "  源 " + minOf(curIdx + 1, n) + "/" + n else c.name
+        val title = if (n > 1) c.name + "  源 " + minOf(curIdx + 1, n) + "/" + n else c.name
+        val now = System.currentTimeMillis()
+        val id = Epg.channelId(c.key)
+        val list = if (id != null) epgCache[id + "_" + Epg.dateStr(now)] else null
+        val prog = if (list != null) Epg.current(list, now) else null
+        nowView.text = if (prog != null) title + "\n▶ " + prog.title else title
+    }
+
+    /** 取节目单（有缓存直接用），取到后回调；回调里 list 为空表示失败 */
+    private fun loadEpg(ch: Channel, offset: Int, then: ((List<Prog>) -> Unit)?) {
+        val id = Epg.channelId(ch.key) ?: return
+        val date = Epg.dateStr(System.currentTimeMillis(), offset)
+        val ck = id + "_" + date
+        val hit = epgCache[ck]
+        if (hit != null) {
+            then?.invoke(hit)
+            return
+        }
+        val failed = epgFailAt[ck]
+        if (then == null && failed != null && System.currentTimeMillis() - failed < 10 * 60 * 1000L) return
+        ioPool.execute {
+            val list = Net.epg(id, date)
+            ui.post {
+                if (list.isNotEmpty()) {
+                    epgCache[ck] = list
+                    epgFailAt.remove(ck)
+                } else {
+                    epgFailAt[ck] = System.currentTimeMillis()
+                }
+                then?.invoke(list)
+                updateNow()
+            }
+        }
+    }
+
+    /** 点画面左上角的频道名，查看节目单（北京时间） */
+    private fun showEpg(offset: Int) {
+        val ch = cur
+        if (ch == null) {
+            toast("先选一个频道")
+            return
+        }
+        if (Epg.channelId(ch.key) == null) {
+            toast("这个频道暂时没有节目单（目前支持 CCTV 频道）")
+            return
+        }
+        toast("加载节目单…")
+        loadEpg(ch, offset) { list ->
+            if (list.isEmpty()) {
+                toast("节目单暂时无法获取")
+            } else {
+                val now = System.currentTimeMillis()
+                val idx = Epg.currentIndex(list, now)
+                val items = Array<CharSequence>(list.size) { i ->
+                    (if (i == idx) "▶ " else "    ") + Epg.timeStr(list[i].start) + "  " + list[i].title
+                }
+                val b = AlertDialog.Builder(this)
+                    .setTitle(ch.name + " 节目单 · " + Epg.dateLabel(now, offset) + "（北京时间）")
+                    .setItems(items, null)
+                    .setNegativeButton("关闭", null)
+                if (offset > -7) b.setNeutralButton("前一天") { _, _ -> showEpg(offset - 1) }
+                if (offset < 6) b.setPositiveButton("后一天") { _, _ -> showEpg(offset + 1) }
+                val dlg = b.create()
+                dlg.show()
+                if (idx >= 0) dlg.listView.setSelection(maxOf(0, idx - 2))
+            }
+        }
     }
 
     /* ---------------- 列表 ---------------- */
@@ -711,6 +791,7 @@ class MainActivity : Activity() {
         hideBad.setOnCheckedChangeListener { _, _ -> render() }
         findViewById<Button>(R.id.btnImport).setOnClickListener { showImport() }
         findViewById<Button>(R.id.btnAdd).setOnClickListener { showAddChannel() }
+        nowView.setOnClickListener { showEpg(0) }
         listView.setOnItemLongClickListener { _, _, pos, _ ->
             val c = shown.getOrNull(pos)
             if (c != null) confirmDelete(c)
@@ -887,6 +968,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         probing = false
         timeoutR?.let { ui.removeCallbacks(it) }
+        ui.removeCallbacks(epgTick)
         player.release()
         ioPool.shutdownNow()
         probePool.shutdownNow()

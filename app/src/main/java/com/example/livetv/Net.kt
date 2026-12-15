@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import org.json.JSONObject
 
 object Net {
     const val UA = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
@@ -122,5 +123,58 @@ object Net {
         if (String(buf, 0, 7, Charsets.ISO_8859_1) == "#EXTM3U") return probeOnce(url, depth + 1)
         if (enc) return true
         return looksMedia(buf)
+    }
+
+    /** 取央视网公开的节目单接口。失败返回空列表。 */
+    fun epg(id: String, date: String): List<Prog> {
+        val q = "api.cntv.cn/epg/epginfo?serviceId=tvcctv&c=$id&d=$date"
+        for (scheme in listOf("https://", "http://")) {
+            try {
+                val conn = URL(scheme + q).openConnection() as HttpURLConnection
+                try {
+                    conn.connectTimeout = 8000
+                    conn.readTimeout = 8000
+                    conn.setRequestProperty("User-Agent", UA)
+                    conn.setRequestProperty("Referer", "http://tv.cntv.cn/epg")
+                    if (conn.responseCode >= 400) continue
+                    val body = conn.inputStream.use { String(it.readBytes(), Charsets.UTF_8) }
+                    val list = parseEpg(body, id)
+                    if (list.isNotEmpty()) return list
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (e: Exception) {
+                // 换下一个协议
+            }
+        }
+        return emptyList()
+    }
+
+    private fun parseEpg(body: String, id: String): List<Prog> {
+        val root = JSONObject(body)
+        var ch: JSONObject? = root.optJSONObject(id)
+        if (ch == null) {
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val o = root.optJSONObject(keys.next())
+                if (o != null && o.has("program")) {
+                    ch = o
+                    break
+                }
+            }
+        }
+        val arr = ch?.optJSONArray("program") ?: return emptyList()
+        val out = ArrayList<Prog>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val title = o.optString("t", o.optString("title", "")).trim()
+            val st = o.optString("st", "0").toLongOrNull() ?: 0L
+            var et = o.optString("et", "0").toLongOrNull() ?: 0L
+            if (title.isEmpty() || st <= 0L) continue
+            if (et <= st) et = st + o.optLong("duration", 0L)
+            out.add(Prog(title, st * 1000, et * 1000))
+        }
+        out.sortBy { it.start }
+        return out
     }
 }

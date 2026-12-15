@@ -1,5 +1,10 @@
 package com.example.livetv
 
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
 /** 一条原始源（来自订阅列表的一行） */
 data class Raw(val name: String, val group: String, val logo: String, val url: String)
 
@@ -88,4 +93,36 @@ object Lists {
         }
         return out
     }
+}
+
+/** 节目单里的一个节目（时间为毫秒时间戳） */
+class Prog(val title: String, val start: Long, val end: Long)
+
+object Epg {
+    private val china: TimeZone = TimeZone.getTimeZone("Asia/Shanghai")
+
+    /** 频道 key（如 CCTV-5、CCTV-5+）对应央视网节目单接口里的频道 id；非央视频道返回 null */
+    fun channelId(key: String): String? {
+        if (key == "CCTV-5+") return "cctv5plus"
+        if (key == "CCTV-9") return "cctvjilu"
+        val m = Regex("""^CCTV-(\d{1,2})$""").find(key) ?: return null
+        return "cctv" + m.groupValues[1]
+    }
+
+    private fun fmt(pattern: String, ms: Long): String {
+        val f = SimpleDateFormat(pattern, Locale.CHINA)
+        f.timeZone = china
+        return f.format(Date(ms))
+    }
+
+    /** 北京时间的日期（yyyyMMdd），offsetDays 为相对今天的天数 */
+    fun dateStr(nowMs: Long, offsetDays: Int = 0): String = fmt("yyyyMMdd", nowMs + offsetDays * 86400000L)
+
+    fun dateLabel(nowMs: Long, offsetDays: Int = 0): String = fmt("M月d日", nowMs + offsetDays * 86400000L)
+
+    fun timeStr(ms: Long): String = fmt("HH:mm", ms)
+
+    fun currentIndex(list: List<Prog>, nowMs: Long): Int = list.indexOfFirst { nowMs >= it.start && nowMs < it.end }
+
+    fun current(list: List<Prog>, nowMs: Long): Prog? = list.getOrNull(currentIndex(list, nowMs))
 }
